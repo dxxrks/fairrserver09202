@@ -1,29 +1,148 @@
--- Inventario local de uma experiencia propria ou autorizada.
--- Nao altera o jogo, nao chama remotes e nao envia dados pela rede.
+-- Inventario de uma experiencia propria ou autorizada.
+-- Somente dados replicados ao cliente. Nao le Source, nao executa remotes,
+-- nao altera objetos do jogo nem transmite informacoes pela rede.
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
+if not player then return warn("[Export] Jogador local indisponivel.") end
+local playerGui = player:WaitForChild("PlayerGui", 15)
+if not playerGui then return warn("[Export] PlayerGui indisponivel.") end
 
-if type(writefile) ~= "function" then
-    warn("[Export] writefile indisponivel nesta versao do executor.")
-    return
-end
+local guiName = "ClientInventoryExportUI"
+local previous = playerGui:FindFirstChild(guiName)
+if previous then previous:Destroy() end
 
-local roots = {}
-for _, name in ipairs({"Workspace", "ReplicatedStorage", "ReplicatedFirst", "Lighting", "SoundService", "StarterGui", "StarterPack", "StarterPlayer", "Teams"}) do
-    local ok, service = pcall(game.GetService, game, name)
-    if ok then table.insert(roots, service) end
+local function make(class, parent, props)
+    local obj = Instance.new(class)
+    for key, value in pairs(props or {}) do obj[key] = value end
+    obj.Parent = parent
+    return obj
 end
-if player then
-    for _, name in ipairs({"PlayerGui", "PlayerScripts", "Backpack"}) do
-        local obj = player:FindFirstChild(name)
-        if obj then table.insert(roots, obj) end
+local function round(obj, pixels)
+    make("UICorner", obj, {CornerRadius = UDim.new(0, pixels)})
+end
+local white = Color3.fromRGB(245, 245, 252)
+local muted = Color3.fromRGB(179, 184, 202)
+local accent = Color3.fromRGB(82, 57, 218)
+local darkButton = Color3.fromRGB(45, 48, 65)
+local gui = make("ScreenGui", playerGui, {
+    Name = guiName, ResetOnSpawn = false, DisplayOrder = 500,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+})
+local panel = make("Frame", gui, {
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.new(0.92, 0, 0, 290), BackgroundColor3 = Color3.fromRGB(23, 25, 36),
+    BorderSizePixel = 0,
+})
+round(panel, 14)
+make("UISizeConstraint", panel, {MaxSize = Vector2.new(410, 290)})
+make("UIStroke", panel, {Color = Color3.fromRGB(90, 80, 150), Thickness = 1})
+local function label(name, text, position, size, fontSize, color)
+    return make("TextLabel", panel, {
+        Name = name, Text = text, Position = position, Size = size,
+        BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = fontSize,
+        TextColor3 = color, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center,
+    })
+end
+label("Title", "Exportar jogo • JSON", UDim2.fromOffset(16, 8), UDim2.new(1, -65, 0, 40), 18, white)
+local status = label("Status", "Preparando inventário...", UDim2.fromOffset(16, 48), UDim2.new(1, -32, 0, 43), 14, white)
+local fileLabel = label("File", "Dados disponíveis no cliente.", UDim2.fromOffset(16, 92), UDim2.new(1, -32, 0, 38), 12, muted)
+local function button(name, text, position, size)
+    local b = make("TextButton", panel, {
+        Name = name, Text = text, Position = position, Size = size,
+        BackgroundColor3 = darkButton, BorderSizePixel = 0, TextColor3 = white,
+        TextSize = 14, Font = Enum.Font.GothamMedium, TextWrapped = true,
+        AutoButtonColor = true,
+    })
+    round(b, 8)
+    return b
+end
+local close = button("Close", "×", UDim2.new(1, -47, 0, 10), UDim2.fromOffset(36, 36))
+local copy = button("CopyJSON", "Copiar JSON", UDim2.fromOffset(16, 139), UDim2.new(1, -32, 0, 41))
+local save = button("SaveJSON", "Salvar arquivo .json", UDim2.fromOffset(16, 187), UDim2.new(1, -32, 0, 41))
+local copyName = button("CopyName", "Copiar nome do arquivo", UDim2.fromOffset(16, 235), UDim2.new(1, -32, 0, 38))
+
+local clipboard = type(setclipboard) == "function" and setclipboard
+    or type(toclipboard) == "function" and toclipboard or nil
+local writer = type(writefile) == "function" and writefile or nil
+local filename = "RobloxExport_" .. tostring(game.PlaceId) .. "_" .. tostring(os.time()) .. ".json"
+local json, count, skipped, closed, saved = nil, 0, 0, false, false
+local function update(text)
+    if not closed then status.Text = text end
+end
+local function enabled(b, on, primary)
+    b.Active = on
+    b.AutoButtonColor = on
+    b.TextTransparency = on and 0 or 0.45
+    b.BackgroundColor3 = on and primary and accent or darkButton
+end
+enabled(copy, false)
+enabled(save, false)
+enabled(copyName, false)
+if not clipboard then copy.Text = "Clipboard indisponível" end
+if not writer then save.Text = "writefile indisponível" end
+close.Activated:Connect(function()
+    closed = true
+    gui:Destroy()
+    json = nil
+end)
+local function saveJSON()
+    if not json or not writer or closed then return end
+    local ok, err = pcall(writer, filename, json)
+    if ok then
+        saved = true
+        enabled(copyName, clipboard ~= nil)
+        update("Arquivo salvo • " .. tostring(count) .. " objetos")
+        fileLabel.Text = filename
+        print("[Export] Arquivo salvo: " .. filename)
+    else
+        update("Falha ao salvar. Tente copiar o JSON.")
+        warn("[Export] writefile: " .. tostring(err))
     end
 end
+save.Activated:Connect(saveJSON)
+copy.Activated:Connect(function()
+    if not json or not clipboard or closed then return end
+    local ok, err = pcall(clipboard, json)
+    if ok then
+        update("JSON enviado ao clipboard • " .. tostring(count) .. " objetos")
+    else
+        update("Falha ao copiar. Tente salvar o arquivo.")
+        warn("[Export] clipboard: " .. tostring(err))
+    end
+end)
+copyName.Activated:Connect(function()
+    if not saved or not clipboard or closed then return end
+    local ok, err = pcall(clipboard, filename)
+    if ok then update("Nome do arquivo copiado.")
+    else update("Não foi possível copiar o nome."); warn(tostring(err)) end
+end)
 
-local function read(obj, property)
-    local ok, value = pcall(function() return obj[property] end)
-    if not ok or value == nil then return nil end
+local propertySets = {
+    {"BasePart", {"Size", "CFrame", "Color", "Material", "Transparency", "Anchored", "CanCollide", "CanTouch", "CanQuery", "CastShadow"}},
+    {"MeshPart", {"MeshId", "TextureID"}},
+    {"Decal", {"Texture", "Transparency", "Face"}},
+    {"Texture", {"StudsPerTileU", "StudsPerTileV"}},
+    {"SpecialMesh", {"MeshId", "TextureId", "Scale", "Offset", "MeshType"}},
+    {"Sound", {"SoundId", "Volume", "PlaybackSpeed", "Looped", "RollOffMinDistance", "RollOffMaxDistance"}},
+    {"Animation", {"AnimationId"}},
+    {"GuiObject", {"Size", "Position", "AnchorPoint", "Visible", "BackgroundColor3", "BackgroundTransparency", "ZIndex", "LayoutOrder", "Rotation"}},
+    {"ImageLabel", {"Image", "ImageColor3", "ImageTransparency"}},
+    {"ImageButton", {"Image", "ImageColor3", "ImageTransparency"}},
+    {"TextLabel", {"Text", "TextColor3", "TextSize", "Font", "TextScaled", "TextWrapped"}},
+    {"TextButton", {"Text", "TextColor3", "TextSize", "Font", "TextScaled", "TextWrapped"}},
+    {"ScreenGui", {"Enabled", "DisplayOrder", "ResetOnSpawn", "IgnoreGuiInset"}},
+    {"BaseScript", {"Enabled", "RunContext"}},
+    {"ProximityPrompt", {"ActionText", "ObjectText", "HoldDuration", "MaxActivationDistance", "Enabled"}},
+    {"ValueBase", {"Value"}},
+    {"Attachment", {"CFrame", "Position", "Orientation"}},
+    {"Light", {"Brightness", "Color", "Enabled", "Shadows"}},
+    {"Atmosphere", {"Density", "Offset", "Color", "Decay", "Glare", "Haze"}},
+    {"Sky", {"SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp", "SunTextureId", "MoonTextureId"}},
+    {"Lighting", {"Ambient", "OutdoorAmbient", "Brightness", "ClockTime", "FogStart", "FogEnd", "FogColor", "ExposureCompensation"}},
+}
+local function serial(value)
     local kind = typeof(value)
     if kind == "string" or kind == "boolean" then return value end
     if kind == "number" then
@@ -31,66 +150,108 @@ local function read(obj, property)
         return value
     end
     if kind == "Instance" then return value:GetFullName() end
+    if kind == "Vector3" then return {x = value.X, y = value.Y, z = value.Z} end
+    if kind == "Vector2" then return {x = value.X, y = value.Y} end
+    if kind == "Color3" then return {r = value.R, g = value.G, b = value.B} end
+    if kind == "UDim" then return {scale = value.Scale, offset = value.Offset} end
+    if kind == "UDim2" then return {x = serial(value.X), y = serial(value.Y)} end
+    if kind == "CFrame" then return {value:GetComponents()} end
     return tostring(value)
 end
-
-local propertySets = {
-    {"BasePart", {"Size", "CFrame", "Color", "Material", "Transparency", "Anchored", "CanCollide"}},
-    {"MeshPart", {"MeshId", "TextureID"}},
-    {"Decal", {"Texture", "Transparency", "Face"}},
-    {"SpecialMesh", {"MeshId", "TextureId", "Scale"}},
-    {"Sound", {"SoundId", "Volume", "PlaybackSpeed", "Looped"}},
-    {"Animation", {"AnimationId"}},
-    {"GuiObject", {"Size", "Position", "AnchorPoint", "Visible", "BackgroundColor3", "BackgroundTransparency"}},
-    {"ImageLabel", {"Image", "ImageColor3", "ImageTransparency"}},
-    {"ImageButton", {"Image", "ImageColor3", "ImageTransparency"}},
-    {"TextLabel", {"Text", "TextColor3", "TextSize", "Font"}},
-    {"TextButton", {"Text", "TextColor3", "TextSize", "Font"}},
-    {"BaseScript", {"Enabled", "RunContext"}},
-    {"ProximityPrompt", {"ActionText", "ObjectText", "HoldDuration", "MaxActivationDistance"}},
-    {"ValueBase", {"Value"}},
-}
-local prefix = "RobloxExport_" .. tostring(game.PlaceId) .. "_" .. tostring(os.time())
-local lines, total, part, saved = {}, 0, 0, 0
-local function flush()
-    if #lines == 0 then return end
-    part = part + 1
-    local filename = prefix .. "_" .. tostring(part) .. ".jsonl"
-    local ok, err = pcall(writefile, filename, table.concat(lines, "\n") .. "\n")
-    if not ok then error("Falha ao salvar " .. filename .. ": " .. tostring(err)) end
-    saved = saved + #lines
-    lines = {}
-    print("[Export] Salvo: " .. filename)
+local function read(obj, prop)
+    local ok, val = pcall(function()
+        local value = obj[prop]
+        if value ~= nil then return serial(value) end
+    end)
+    if ok then return val end
+    return nil
 end
-local function emit(obj, parentId)
-    total = total + 1
-    local id = total
-    local entry = {id = id, parentId = parentId or 0, name = obj.Name, class = obj.ClassName, path = obj:GetFullName(), properties = {}}
-    for _, group in ipairs(propertySets) do
-        if obj:IsA(group[1]) then
-            for _, prop in ipairs(group[2]) do entry.properties[prop] = read(obj, prop) end
+local function encode(value)
+    return HttpService:JSONEncode(value)
+end
+local function scan()
+    local roots = {}
+    for _, name in ipairs({"Workspace", "ReplicatedStorage", "ReplicatedFirst", "Lighting", "SoundService", "StarterGui", "StarterPack", "StarterPlayer", "Teams"}) do
+        local ok, service = pcall(game.GetService, game, name)
+        if ok then roots[#roots + 1] = {name = name, obj = service} end
+    end
+    for _, name in ipairs({"PlayerGui", "PlayerScripts", "Backpack"}) do
+        local obj = player:FindFirstChild(name)
+        if obj then roots[#roots + 1] = {name = name, obj = obj} end
+    end
+    -- Encode each record individually, then assemble one JSON document.
+    -- Only one final string is retained for saving and copying.
+    local categories = {}
+    local counts = {}
+    local visited = 0
+    for _, root in ipairs(roots) do
+        if closed then return end
+        update("Exportando " .. root.name .. "... • " .. tostring(count))
+        local records = {}
+        local stack = {{obj = root.obj, parentId = 0}}
+        while #stack > 0 do
+            if closed then return end
+            local item = table.remove(stack)
+            local obj = item.obj
+            if obj ~= gui then
+                visited = visited + 1
+                local id = visited
+                local ok, result = pcall(function()
+                    local entry = {id = id, parentId = item.parentId, name = obj.Name, class = obj.ClassName, path = obj:GetFullName(), properties = {}}
+                    for _, group in ipairs(propertySets) do
+                        if obj:IsA(group[1]) then
+                            for _, prop in ipairs(group[2]) do entry.properties[prop] = read(obj, prop) end
+                        end
+                    end
+                    return encode(entry)
+                end)
+                if ok then
+                    records[#records + 1] = result
+                    count = count + 1
+                else
+                    skipped = skipped + 1
+                end
+                local okChildren, children = pcall(obj.GetChildren, obj)
+                if okChildren then
+                    for i = #children, 1, -1 do
+                        stack[#stack + 1] = {obj = children[i], parentId = ok and id or item.parentId}
+                    end
+                end
+                if visited % 150 == 0 then
+                    update("Exportando " .. root.name .. "... • " .. tostring(count))
+                    task.wait()
+                end
+            end
         end
+        counts[root.name] = #records
+        categories[#categories + 1] = '    ' .. encode(root.name) .. ': [\n      ' .. table.concat(records, ',\n      ') .. '\n    ]'
+        task.wait()
     end
-    local ok, encoded = pcall(HttpService.JSONEncode, HttpService, entry)
-    if ok then table.insert(lines, encoded) else warn("[Export] Ignorado: " .. entry.path) end
-    if #lines >= 1000 then flush() end
-    if total % 250 == 0 then task.wait() end
-    return id
+    if closed then return end
+    local metadata = {
+        formatVersion = 2, placeId = game.PlaceId, universeId = game.GameId,
+        placeVersion = game.PlaceVersion, exportedAtUnix = os.time(),
+        scope = "client_replicated_inventory", includesSourceCode = false,
+        totalObjects = count, skippedObjects = skipped, categoryCounts = counts,
+        streamingEnabled = read(workspace, "StreamingEnabled"),
+    }
+    json = '{\n  "metadata": ' .. encode(metadata) .. ',\n  "categories": {\n' .. table.concat(categories, ',\n') .. '\n  }\n}\n'
+    categories = nil
+    fileLabel.Text = filename .. " • " .. string.format("%.2f MB", #json / 1000000)
+    enabled(copy, clipboard ~= nil, true)
+    enabled(save, writer ~= nil, true)
+    if not clipboard and not writer then
+        update("Exportado, mas este executor não oferece clipboard nem writefile.")
+    elseif writer then
+        saveJSON()
+    else
+        update("Pronto • " .. tostring(count) .. " objetos. Toque em Copiar JSON.")
+    end
 end
-local ok, err = pcall(function()
-    local stack = {}
-    for i = #roots, 1, -1 do table.insert(stack, {obj = roots[i]}) end
-    while #stack > 0 do
-        local item = table.remove(stack)
-        local id = emit(item.obj, item.parentId)
-        local children = item.obj:GetChildren()
-        for i = #children, 1, -1 do table.insert(stack, {obj = children[i], parentId = id}) end
+task.spawn(function()
+    local ok, err = pcall(scan)
+    if not ok and not closed then
+        update("Erro ao exportar. Consulte o console.")
+        warn("[Export] " .. tostring(err))
     end
-    flush()
-    writefile(prefix .. "_INFO.txt", "PlaceId: " .. tostring(game.PlaceId) .. "\nPlaceVersion: " .. tostring(game.PlaceVersion) .. "\nObjetos exportados: " .. tostring(saved) .. "\nPartes: " .. tostring(part) .. "\nInventario do cliente; nao inclui codigo-fonte ou arquivos do servidor.\n")
 end)
-if ok then
-    print("[Export] Concluido: " .. tostring(saved) .. " objetos. Prefixo: " .. prefix)
-else
-    warn("[Export] Interrompido: " .. tostring(err))
-end
