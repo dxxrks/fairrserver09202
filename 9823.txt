@@ -1,0 +1,96 @@
+-- Inventario local de uma experiencia propria ou autorizada.
+-- Nao altera o jogo, nao chama remotes e nao envia dados pela rede.
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+
+if type(writefile) ~= "function" then
+    warn("[Export] writefile indisponivel nesta versao do executor.")
+    return
+end
+
+local roots = {}
+for _, name in ipairs({"Workspace", "ReplicatedStorage", "ReplicatedFirst", "Lighting", "SoundService", "StarterGui", "StarterPack", "StarterPlayer", "Teams"}) do
+    local ok, service = pcall(game.GetService, game, name)
+    if ok then table.insert(roots, service) end
+end
+if player then
+    for _, name in ipairs({"PlayerGui", "PlayerScripts", "Backpack"}) do
+        local obj = player:FindFirstChild(name)
+        if obj then table.insert(roots, obj) end
+    end
+end
+
+local function read(obj, property)
+    local ok, value = pcall(function() return obj[property] end)
+    if not ok or value == nil then return nil end
+    local kind = typeof(value)
+    if kind == "string" or kind == "boolean" then return value end
+    if kind == "number" then
+        if value ~= value or math.abs(value) == math.huge then return tostring(value) end
+        return value
+    end
+    if kind == "Instance" then return value:GetFullName() end
+    return tostring(value)
+end
+
+local propertySets = {
+    {"BasePart", {"Size", "CFrame", "Color", "Material", "Transparency", "Anchored", "CanCollide"}},
+    {"MeshPart", {"MeshId", "TextureID"}},
+    {"Decal", {"Texture", "Transparency", "Face"}},
+    {"SpecialMesh", {"MeshId", "TextureId", "Scale"}},
+    {"Sound", {"SoundId", "Volume", "PlaybackSpeed", "Looped"}},
+    {"Animation", {"AnimationId"}},
+    {"GuiObject", {"Size", "Position", "AnchorPoint", "Visible", "BackgroundColor3", "BackgroundTransparency"}},
+    {"ImageLabel", {"Image", "ImageColor3", "ImageTransparency"}},
+    {"ImageButton", {"Image", "ImageColor3", "ImageTransparency"}},
+    {"TextLabel", {"Text", "TextColor3", "TextSize", "Font"}},
+    {"TextButton", {"Text", "TextColor3", "TextSize", "Font"}},
+    {"BaseScript", {"Enabled", "RunContext"}},
+    {"ProximityPrompt", {"ActionText", "ObjectText", "HoldDuration", "MaxActivationDistance"}},
+    {"ValueBase", {"Value"}},
+}
+local prefix = "RobloxExport_" .. tostring(game.PlaceId) .. "_" .. tostring(os.time())
+local lines, total, part, saved = {}, 0, 0, 0
+local function flush()
+    if #lines == 0 then return end
+    part = part + 1
+    local filename = prefix .. "_" .. tostring(part) .. ".jsonl"
+    local ok, err = pcall(writefile, filename, table.concat(lines, "\n") .. "\n")
+    if not ok then error("Falha ao salvar " .. filename .. ": " .. tostring(err)) end
+    saved = saved + #lines
+    lines = {}
+    print("[Export] Salvo: " .. filename)
+end
+local function emit(obj, parentId)
+    total = total + 1
+    local id = total
+    local entry = {id = id, parentId = parentId or 0, name = obj.Name, class = obj.ClassName, path = obj:GetFullName(), properties = {}}
+    for _, group in ipairs(propertySets) do
+        if obj:IsA(group[1]) then
+            for _, prop in ipairs(group[2]) do entry.properties[prop] = read(obj, prop) end
+        end
+    end
+    local ok, encoded = pcall(HttpService.JSONEncode, HttpService, entry)
+    if ok then table.insert(lines, encoded) else warn("[Export] Ignorado: " .. entry.path) end
+    if #lines >= 1000 then flush() end
+    if total % 250 == 0 then task.wait() end
+    return id
+end
+local ok, err = pcall(function()
+    local stack = {}
+    for i = #roots, 1, -1 do table.insert(stack, {obj = roots[i]}) end
+    while #stack > 0 do
+        local item = table.remove(stack)
+        local id = emit(item.obj, item.parentId)
+        local children = item.obj:GetChildren()
+        for i = #children, 1, -1 do table.insert(stack, {obj = children[i], parentId = id}) end
+    end
+    flush()
+    writefile(prefix .. "_INFO.txt", "PlaceId: " .. tostring(game.PlaceId) .. "\nPlaceVersion: " .. tostring(game.PlaceVersion) .. "\nObjetos exportados: " .. tostring(saved) .. "\nPartes: " .. tostring(part) .. "\nInventario do cliente; nao inclui codigo-fonte ou arquivos do servidor.\n")
+end)
+if ok then
+    print("[Export] Concluido: " .. tostring(saved) .. " objetos. Prefixo: " .. prefix)
+else
+    warn("[Export] Interrompido: " .. tostring(err))
+end
